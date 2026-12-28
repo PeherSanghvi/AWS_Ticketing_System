@@ -39,7 +39,7 @@ onMounted(load);
     <div class="mt-5 flex flex-wrap items-center gap-2.5">
       <div class="relative min-w-[220px] flex-1 sm:max-w-xs">
         <Search class="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-        <input id="ticket-search" v-model="search" class="input bg-slate-50 py-2.5 pl-9" placeholder="Search Tickets" aria-label="Search tickets" />
+        <input id="ticket-search" v-model="search" class="input bg-slate-50 py-2.5 !pl-10" placeholder="Search Tickets" aria-label="Search tickets" />
       </div>
       <label class="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-600">
         <ArrowUpDown class="h-4 w-4" /> Date Created

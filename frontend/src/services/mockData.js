@@ -15,7 +15,7 @@ const T = (n, title, cat, pri, status, cust, agent, created, desc) => ({
 });
 const [priya, amit, rahul, sneha] = mockUsers;
 export const seedTickets = [
-  T(1,'Unable to login to company VPN','Network','High','Open',priya,null,0,'Since this morning the VPN client shows "authentication failed" even with the correct password. I have restarted the laptop twice.'),
+  T(1,'Unable to login to company VPN','Network','High','Open',priya,null,0.3,'Since this morning the VPN client shows "authentication failed" even with the correct password. I have restarted the laptop twice.'),
   T(2,'Laptop screen flickering after update','Hardware','Medium','In Progress',priya,rahul,1,'After yesterday\'s Windows update the screen flickers every few seconds, especially on external monitor.'),
   T(3,'Invoice amount mismatch for March','Billing','Medium','Open',amit,null,1,'The March invoice shows a higher amount than our agreed plan. Please share the breakup.'),
   T(4,'Password reset link expired','Account Access','Low','Resolved',priya,sneha,2,'The password reset email link expired before I could use it. Please send a fresh link.'),

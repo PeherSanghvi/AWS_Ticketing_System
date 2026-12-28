@@ -53,7 +53,7 @@ async function google() {
       </div>
       <h1 class="mt-10 text-center text-[32px] font-bold text-slate-900">Login to Portal</h1>
       <p v-if="isMock" class="mx-auto mt-3 w-fit rounded-full bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-700 ring-1 ring-amber-200">
-        Demo mode — use customer@demo.local or agent@demo.local, any password</p>
+        Demo mode — customer@demo.local / agent@demo.local, any password</p>
       <p v-else class="mt-3 text-center text-sm text-slate-500">You will be redirected to the secure Cognito sign-in page.</p>
       <form class="mt-8 space-y-5" @submit.prevent="login">
         <div>

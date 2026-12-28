@@ -38,7 +38,7 @@ export async function getAccessToken() {
   if (isMock) return 'mock-token';
   const um = await getUserManager();
   const user = await um.getUser();
-  return user && !user.expired ? user.access_token : null;
+  return user && !user.expired ? user.id_token : null; // ID token carries email/name/cognito:groups claims
 }
 // Mock login: demo users only, clearly labelled in the UI. Any password accepted.
 export function mockLogin(email) {

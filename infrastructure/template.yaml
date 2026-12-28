@@ -1,0 +1,444 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  ServiceDesk - AWS Serverless Ticketing System POC.
+  Vue 3 frontend + API Gateway HTTP API + Lambda (Node.js) + DynamoDB + Cognito + S3.
+
+Parameters:
+  LambdaRuntime:
+    Type: String
+    Default: nodejs20.x
+    AllowedValues: [nodejs20.x, nodejs22.x]
+    Description: >
+      Assignment specifies Node.js 20. NOTE: nodejs20.x was deprecated on
+      30 Apr 2026 (no security patches); creation still works until AWS block
+      dates in 2027. Switching the default to nodejs22.x needs project-owner
+      approval - see README "Node.js runtime note".
+  CognitoDomainPrefix:
+    Type: String
+    Description: Globally unique Hosted UI domain prefix, e.g. servicedesk-peher-2026
+    AllowedPattern: '[a-z0-9][a-z0-9-]{1,61}[a-z0-9]'
+  AllowedOrigin:
+    Type: String
+    Default: http://localhost:5173
+    Description: Frontend origin allowed by API/S3 CORS (no trailing slash)
+  CallbackUrl:
+    Type: String
+    Default: http://localhost:5173/auth/callback
+  LogoutUrl:
+    Type: String
+    Default: http://localhost:5173/login
+
+Globals:
+  Function:
+    Timeout: 15
+    MemorySize: 256
+    Environment:
+      Variables:
+        TICKETS_TABLE: !Ref TicketsTable
+        COMMENTS_TABLE: !Ref CommentsTable
+        ACTIVITY_TABLE: !Ref ActivityTable
+        ATTACHMENTS_BUCKET: !Ref AttachmentsBucket
+        ALLOWED_ORIGIN: !Ref AllowedOrigin
+
+Resources:
+  # ---------------- Cognito ----------------
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: servicedesk-users
+      UsernameAttributes: [email]
+      AutoVerifiedAttributes: [email]
+      AccountRecoverySetting:
+        RecoveryMechanisms:
+          - Name: verified_email
+            Priority: 1
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 8
+          RequireUppercase: true
+          RequireLowercase: true
+          RequireNumbers: true
+          RequireSymbols: false
+      Schema:
+        - Name: email
+          Required: true
+          Mutable: false
+        - Name: name
+          Required: false
+          Mutable: true
+      LambdaConfig:
+        PostConfirmation: !GetAtt PostConfirmationFunction.Arn
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref UserPool
+      ClientName: servicedesk-web
+      GenerateSecret: false
+      AllowedOAuthFlowsUserPoolClient: true
+      AllowedOAuthFlows: [code]
+      AllowedOAuthScopes: [openid, email, profile]
+      SupportedIdentityProviders: [COGNITO]
+      CallbackURLs: [!Ref CallbackUrl]
+      LogoutURLs: [!Ref LogoutUrl]
+      ExplicitAuthFlows: [ALLOW_REFRESH_TOKEN_AUTH]
+      PreventUserExistenceErrors: ENABLED
+      RefreshTokenValidity: 30
+  UserPoolDomain:
+    Type: AWS::Cognito::UserPoolDomain
+    Properties:
+      UserPoolId: !Ref UserPool
+      Domain: !Ref CognitoDomainPrefix
+  CustomerGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      UserPoolId: !Ref UserPool
+      GroupName: Customer
+      Description: Default group for self-registered users
+      Precedence: 2
+  AgentGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      UserPoolId: !Ref UserPool
+      GroupName: Agent
+      Description: Support agents - granted by admin only (scripts/create-agent.sh)
+      Precedence: 1
+  PostConfirmationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/
+      Handler: src/handlers/postConfirmation.handler
+      Runtime: !Ref LambdaRuntime
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: cognito-idp:AdminAddUserToGroup
+              # Wildcard pool ARN avoids a circular dependency with the pool trigger.
+              Resource: !Sub arn:aws:cognito-idp:${AWS::Region}:${AWS::AccountId}:userpool/*
+  PostConfirmationPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref PostConfirmationFunction
+      Action: lambda:InvokeFunction
+      Principal: cognito-idp.amazonaws.com
+      SourceArn: !GetAtt UserPool.Arn
+
+  # ---------------- DynamoDB (on-demand = free-tier friendly) ----------------
+  TicketsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: servicedesk-tickets
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: ticketId, AttributeType: S }
+        - { AttributeName: customerId, AttributeType: S }
+        - { AttributeName: status, AttributeType: S }
+        - { AttributeName: createdAt, AttributeType: S }
+      KeySchema:
+        - { AttributeName: ticketId, KeyType: HASH }
+      GlobalSecondaryIndexes:
+        - IndexName: CustomerIndex
+          KeySchema:
+            - { AttributeName: customerId, KeyType: HASH }
+            - { AttributeName: createdAt, KeyType: RANGE }
+          Projection: { ProjectionType: ALL }
+        - IndexName: StatusIndex
+          KeySchema:
+            - { AttributeName: status, KeyType: HASH }
+            - { AttributeName: createdAt, KeyType: RANGE }
+          Projection: { ProjectionType: ALL }
+      SSESpecification: { SSEEnabled: true }
+  CommentsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: servicedesk-comments
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: ticketId, AttributeType: S }
+        - { AttributeName: sortKey, AttributeType: S }
+      KeySchema:
+        - { AttributeName: ticketId, KeyType: HASH }
+        - { AttributeName: sortKey, KeyType: RANGE }
+      SSESpecification: { SSEEnabled: true }
+  ActivityTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: servicedesk-activity
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: ticketId, AttributeType: S }
+        - { AttributeName: sortKey, AttributeType: S }
+      KeySchema:
+        - { AttributeName: ticketId, KeyType: HASH }
+        - { AttributeName: sortKey, KeyType: RANGE }
+      SSESpecification: { SSEEnabled: true }
+
+  # ---------------- S3 attachments (private) ----------------
+  AttachmentsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+      CorsConfiguration:
+        CorsRules:
+          - AllowedOrigins: [!Ref AllowedOrigin]
+            AllowedMethods: [POST, GET, HEAD]
+            AllowedHeaders: ['*']
+            MaxAge: 3000
+      LifecycleConfiguration:
+        Rules:
+          - Id: AbortIncompleteUploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload: { DaysAfterInitiation: 1 }
+
+  # ---------------- API Gateway HTTP API + JWT authorizer ----------------
+  HttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: $default
+      CorsConfiguration:
+        AllowOrigins: [!Ref AllowedOrigin]
+        AllowMethods: [GET, POST, PUT, OPTIONS]
+        AllowHeaders: [Authorization, Content-Type]
+        MaxAge: 300
+      Auth:
+        DefaultAuthorizer: CognitoJwt
+        Authorizers:
+          CognitoJwt:
+            IdentitySource: $request.header.Authorization
+            JwtConfiguration:
+              Issuer: !Sub https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}
+              Audience: [!Ref UserPoolClient]
+
+  # ---------------- Lambda functions (7 endpoints) ----------------
+  CreateTicketFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/
+      Handler: src/handlers/createTicket.handler
+      Runtime: !Ref LambdaRuntime
+      Policies:
+        - DynamoDBWritePolicy:
+            TableName: !Ref TicketsTable
+        - DynamoDBWritePolicy:
+            TableName: !Ref ActivityTable
+        - S3ReadPolicy:
+            BucketName: !Ref AttachmentsBucket
+      Events:
+        Api:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /tickets
+            Method: POST
+            Auth:
+              Authorizer: CognitoJwt
+  ListTicketsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/
+      Handler: src/handlers/listTickets.handler
+      Runtime: !Ref LambdaRuntime
+      Environment:
+        Variables:
+          USER_POOL_ID: !Ref UserPool
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref TicketsTable
+        - Statement:
+            - Effect: Allow
+              Action: cognito-idp:ListUsersInGroup
+              Resource: !GetAtt UserPool.Arn
+      Events:
+        Api:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /tickets
+            Method: GET
+            Auth:
+              Authorizer: CognitoJwt
+  GetTicketFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/
+      Handler: src/handlers/getTicket.handler
+      Runtime: !Ref LambdaRuntime
+      Environment:
+        Variables:
+          USER_POOL_ID: !Ref UserPool
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref TicketsTable
+        - DynamoDBReadPolicy:
+            TableName: !Ref ActivityTable
+        - S3ReadPolicy:
+            BucketName: !Ref AttachmentsBucket
+        - Statement:
+            - Effect: Allow
+              Action: cognito-idp:ListUsersInGroup
+              Resource: !GetAtt UserPool.Arn
+      Events:
+        Api:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /tickets/{ticketId}
+            Method: GET
+            Auth:
+              Authorizer: CognitoJwt
+  UpdateTicketFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/
+      Handler: src/handlers/updateTicket.handler
+      Runtime: !Ref LambdaRuntime
+      Environment:
+        Variables:
+          USER_POOL_ID: !Ref UserPool
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref TicketsTable
+        - DynamoDBWritePolicy:
+            TableName: !Ref TicketsTable
+        - DynamoDBWritePolicy:
+            TableName: !Ref ActivityTable
+        - Statement:
+            - Effect: Allow
+              Action: cognito-idp:ListUsersInGroup
+              Resource: !GetAtt UserPool.Arn
+      Events:
+        Api:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /tickets/{ticketId}
+            Method: PUT
+            Auth:
+              Authorizer: CognitoJwt
+  AddCommentFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/
+      Handler: src/handlers/addComment.handler
+      Runtime: !Ref LambdaRuntime
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref TicketsTable
+        - DynamoDBWritePolicy:
+            TableName: !Ref CommentsTable
+        - DynamoDBWritePolicy:
+            TableName: !Ref ActivityTable
+      Events:
+        Api:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /tickets/{ticketId}/comments
+            Method: POST
+            Auth:
+              Authorizer: CognitoJwt
+  ListCommentsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/
+      Handler: src/handlers/listComments.handler
+      Runtime: !Ref LambdaRuntime
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref TicketsTable
+        - DynamoDBReadPolicy:
+            TableName: !Ref CommentsTable
+      Events:
+        Api:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /tickets/{ticketId}/comments
+            Method: GET
+            Auth:
+              Authorizer: CognitoJwt
+  PresignedUrlFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/
+      Handler: src/handlers/presignedUrl.handler
+      Runtime: !Ref LambdaRuntime
+      Policies:
+        - S3WritePolicy:
+            BucketName: !Ref AttachmentsBucket
+      Events:
+        Api:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /tickets/presigned-url
+            Method: POST
+            Auth:
+              Authorizer: CognitoJwt
+
+  # ---------------- CloudWatch log retention (7 days) ----------------
+  CreateTicketFunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${CreateTicketFunction}
+      RetentionInDays: 7
+  ListTicketsFunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${ListTicketsFunction}
+      RetentionInDays: 7
+  GetTicketFunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${GetTicketFunction}
+      RetentionInDays: 7
+  UpdateTicketFunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${UpdateTicketFunction}
+      RetentionInDays: 7
+  AddCommentFunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${AddCommentFunction}
+      RetentionInDays: 7
+  ListCommentsFunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${ListCommentsFunction}
+      RetentionInDays: 7
+  PresignedUrlFunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${PresignedUrlFunction}
+      RetentionInDays: 7
+  PostConfirmationFunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${PostConfirmationFunction}
+      RetentionInDays: 7
+
+Outputs:
+  ApiUrl:
+    Description: API Gateway base URL (VITE_API_BASE_URL)
+    Value: !Sub https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com
+  UserPoolId:
+    Description: Cognito User Pool ID (VITE_COGNITO_USER_POOL_ID)
+    Value: !Ref UserPool
+  AppClientId:
+    Description: Cognito App Client ID (VITE_COGNITO_CLIENT_ID)
+    Value: !Ref UserPoolClient
+  CognitoDomain:
+    Description: Hosted UI domain (VITE_COGNITO_DOMAIN)
+    Value: !Sub ${CognitoDomainPrefix}.auth.${AWS::Region}.amazoncognito.com
+  Region:
+    Value: !Ref AWS::Region
+  AttachmentsBucketName:
+    Value: !Ref AttachmentsBucket

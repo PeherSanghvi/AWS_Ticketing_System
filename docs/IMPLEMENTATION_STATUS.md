@@ -77,4 +77,8 @@ TESTING_REPORT.
 
 ### Stage 10 - GitHub & documentation
 Features: README (14 sections), API/DATABASE/ARCHITECTURE docs, reference +
-screenshot images, stage-wise local git commits, secret scan before push.
+screenshot images, stage-wise local git commits, secret scan before push. GitHub upload via
+the Muse GitHub connector snapshot push (UTF-8 text files, stage-wise
+commits): PNG reference/screenshot images and script executable bits cannot
+be transferred that way - add the PNGs with a normal `git push` from a local
+clone and run `chmod +x scripts/*.sh` after cloning.
